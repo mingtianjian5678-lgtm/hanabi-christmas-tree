@@ -2357,6 +2357,23 @@ async function fetchGzipBuffer(path) {
   return new Response(stream).arrayBuffer();
 }
 
+async function fetchCompressedGestureAsset(name) {
+  const roots = [
+    "https://ghfast.top/https://raw.githubusercontent.com/" +
+      "mingtianjian5678-lgtm/hanabi-christmas-tree/main/vendor/compressed",
+    "./vendor/compressed",
+  ];
+  let lastError;
+  for (const root of roots) {
+    try {
+      return await fetchGzipBuffer(`${root}/${name}`);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error(`Unable to load ${name}`);
+}
+
 async function createHandLandmarker(
   HandLandmarker,
   vision,
@@ -2414,13 +2431,12 @@ async function loadGestureDetector() {
       let loaderUrl = "";
       let wasmUrl = "";
       try {
-        const compressedRoot = "./vendor/compressed";
         const [bundleData, loaderData, wasmData, modelData] =
           await Promise.all([
-            fetchGzipBuffer(`${compressedRoot}/vision_bundle.mjs.gz`),
-            fetchGzipBuffer(`${compressedRoot}/vision_wasm_internal.js.gz`),
-            fetchGzipBuffer(`${compressedRoot}/vision_wasm_internal.wasm.gz`),
-            fetchGzipBuffer(`${compressedRoot}/hand_landmarker.task.gz`),
+            fetchCompressedGestureAsset("vision_bundle.mjs.gz"),
+            fetchCompressedGestureAsset("vision_wasm_internal.js.gz"),
+            fetchCompressedGestureAsset("vision_wasm_internal.wasm.gz"),
+            fetchCompressedGestureAsset("hand_landmarker.task.gz"),
           ]);
         moduleUrl = URL.createObjectURL(
           new Blob([bundleData], { type: "text/javascript" }),
