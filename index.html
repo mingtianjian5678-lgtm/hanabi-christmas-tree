@@ -143,14 +143,18 @@
         return;
       }
 
-      const rawUrl =
+      const rawUrls = [
+        "https://ghfast.top/https://raw.githubusercontent.com/" +
+          `mingtianjian5678-lgtm/hanabi-christmas-tree/share-data/snapshots/${snapshotId}.json`,
         "https://cdn.jsdelivr.net/gh/mingtianjian5678-lgtm/" +
-        `hanabi-christmas-tree@share-data/snapshots/${snapshotId}.json`;
+          `hanabi-christmas-tree@share-data/snapshots/${snapshotId}.json`,
+      ];
       for (let attempt = 0; attempt < 16; attempt++) {
         try {
           status.textContent =
             attempt === 0 ? "正在载入你的照片…" : "照片正在生成，请稍候…";
-          const response = await fetch(`${rawUrl}?t=${Date.now()}`, {
+          const rawUrl = rawUrls[attempt % rawUrls.length];
+          const response = await fetch(`${rawUrl}${rawUrl.includes("?") ? "&" : "?"}t=${Date.now()}`, {
             cache: "no-store",
           });
           if (response.ok) {
