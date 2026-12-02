@@ -2348,6 +2348,42 @@ function updateHandSelection() {
   return closestIndex;
 }
 
+async function fetchGzipBuffer(path) {
+  const response = await fetch(path, { cache: "force-cache" });
+  if (!response.ok || !response.body) {
+    throw new Error(`Gesture asset download failed: ${response.status}`);
+  }
+  const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).arrayBuffer();
+}
+
+async function createHandLandmarker(
+  HandLandmarker,
+  vision,
+  modelBuffer,
+  preferredDelegate,
+) {
+  const options = {
+    baseOptions: {
+      modelAssetBuffer: modelBuffer,
+      delegate: preferredDelegate,
+    },
+    runningMode: "VIDEO",
+    numHands: 1,
+    minHandDetectionConfidence: 0.45,
+    minHandPresenceConfidence: 0.45,
+    minTrackingConfidence: 0.45,
+  };
+  try {
+    return await HandLandmarker.createFromOptions(vision, options);
+  } catch (delegateError) {
+    console.warn("Preferred gesture delegate failed, retrying:", delegateError);
+    options.baseOptions.delegate =
+      preferredDelegate === "GPU" ? "CPU" : "GPU";
+    return HandLandmarker.createFromOptions(vision, options);
+  }
+}
+
 async function loadGestureDetector() {
   if (detector) return detector;
   if (detectorPromise) return detectorPromise;
@@ -2372,6 +2408,49 @@ async function loadGestureDetector() {
         : "./vendor/hand_landmarker.task";
     const preferredDelegate =
       width < 760 || matchMedia("(pointer: coarse)").matches ? "CPU" : "GPU";
+
+    if (useLocalAssets && "DecompressionStream" in window) {
+      let moduleUrl = "";
+      let loaderUrl = "";
+      let wasmUrl = "";
+      try {
+        const compressedRoot = "./vendor/compressed";
+        const [bundleData, loaderData, wasmData, modelData] =
+          await Promise.all([
+            fetchGzipBuffer(`${compressedRoot}/vision_bundle.mjs.gz`),
+            fetchGzipBuffer(`${compressedRoot}/vision_wasm_internal.js.gz`),
+            fetchGzipBuffer(`${compressedRoot}/vision_wasm_internal.wasm.gz`),
+            fetchGzipBuffer(`${compressedRoot}/hand_landmarker.task.gz`),
+          ]);
+        moduleUrl = URL.createObjectURL(
+          new Blob([bundleData], { type: "text/javascript" }),
+        );
+        const { HandLandmarker } = await import(moduleUrl);
+        loaderUrl = URL.createObjectURL(
+          new Blob([loaderData], { type: "text/javascript" }),
+        );
+        wasmUrl = URL.createObjectURL(
+          new Blob([wasmData], { type: "application/wasm" }),
+        );
+        const vision = {
+          wasmLoaderPath: loaderUrl,
+          wasmBinaryPath: wasmUrl,
+        };
+        return await createHandLandmarker(
+          HandLandmarker,
+          vision,
+          new Uint8Array(modelData),
+          preferredDelegate,
+        );
+      } catch (compressedError) {
+        console.warn("Compressed gesture loader failed; using fallback:", compressedError);
+      } finally {
+        if (moduleUrl) URL.revokeObjectURL(moduleUrl);
+        if (loaderUrl) URL.revokeObjectURL(loaderUrl);
+        if (wasmUrl) URL.revokeObjectURL(wasmUrl);
+      }
+    }
+
     const { HandLandmarker, FilesetResolver } = await import(visionModulePath);
     const modelDownload = fetch(modelPath, { cache: "force-cache" }).then(
       (response) => {
@@ -2383,24 +2462,12 @@ async function loadGestureDetector() {
     );
     const vision = await FilesetResolver.forVisionTasks(wasmPath);
     const modelBuffer = new Uint8Array(await modelDownload);
-    const options = {
-      baseOptions: {
-        modelAssetBuffer: modelBuffer,
-        delegate: preferredDelegate,
-      },
-      runningMode: "VIDEO",
-      numHands: 1,
-      minHandDetectionConfidence: 0.45,
-      minHandPresenceConfidence: 0.45,
-      minTrackingConfidence: 0.45,
-    };
-    try {
-      return await HandLandmarker.createFromOptions(vision, options);
-    } catch (gpuError) {
-      console.warn("Preferred gesture delegate failed, retrying:", gpuError);
-      options.baseOptions.delegate = preferredDelegate === "GPU" ? "CPU" : "GPU";
-      return HandLandmarker.createFromOptions(vision, options);
-    }
+    return await createHandLandmarker(
+      HandLandmarker,
+      vision,
+      modelBuffer,
+      preferredDelegate,
+    );
   })()
     .then((createdDetector) => {
       detector = createdDetector;
