@@ -720,7 +720,7 @@ small span {
     </footer>
 
     <div id="toast" role="status" aria-live="polite"></div>
-<script>window.HANABI_CONFIG = { standalone: true, freshStart: true, shareUrl: "https://mingtianjian5678-lgtm.github.io/hanabi-christmas-tree/share.html", saveApi: "https://cash-parties-preserve-feb.trycloudflare.com/api/draft" };</script>
+<script>window.HANABI_CONFIG = { standalone: true, freshStart: true, localGestureAssets: true, shareUrl: "https://mingtianjian5678-lgtm.github.io/hanabi-christmas-tree/share.html", saveApi: "https://cash-parties-preserve-feb.trycloudflare.com/api/draft" };</script>
 <script type="module" data-hanabi-app>
 const $ = (selector) => document.querySelector(selector);
 const MODE =
@@ -733,6 +733,9 @@ const BOOT_CONFIG = window.HANABI_CONFIG || null;
 const FRESH_DEVELOPER_START =
   !IS_APPRECIATION &&
   new URLSearchParams(location.search).get("restore") !== "1";
+const USE_LOCAL_GESTURE_ASSETS =
+  Boolean(window.HANABI_LOCAL_GESTURE_ASSETS) ||
+  Boolean(BOOT_CONFIG?.localGestureAssets);
 try {
   const shareParams = new URLSearchParams(location.search);
   const requestedColor = shareParams.get("color");
@@ -2350,23 +2353,41 @@ async function loadGestureDetector() {
   if (detectorPromise) return detectorPromise;
 
   detectorPromise = (async () => {
-    const standalone = Boolean(BOOT_CONFIG?.standalone);
-    const visionModulePath = standalone
-      ? `${GESTURE_CDN_BASE}/vision_bundle.mjs`
-      : "./vendor/vision_bundle.mjs";
-    const wasmPath = standalone
-      ? `${GESTURE_CDN_BASE}/wasm`
-      : "./vendor/wasm";
-    const modelPath = standalone
-      ? BOOT_CONFIG?.modelUrl ||
-        `${GESTURE_CDN_BASE}/hand_landmarker.task`
-      : "./vendor/hand_landmarker.task";
+    const useLocalAssets = USE_LOCAL_GESTURE_ASSETS;
+    const visionModulePath = useLocalAssets
+      ? "./vendor/vision_bundle.mjs"
+      : BOOT_CONFIG?.standalone
+        ? `${GESTURE_CDN_BASE}/vision_bundle.mjs`
+        : "./vendor/vision_bundle.mjs";
+    const wasmPath = useLocalAssets
+      ? "./vendor/wasm"
+      : BOOT_CONFIG?.standalone
+        ? `${GESTURE_CDN_BASE}/wasm`
+        : "./vendor/wasm";
+    const modelPath = useLocalAssets
+      ? "./vendor/hand_landmarker.task"
+      : BOOT_CONFIG?.standalone
+        ? BOOT_CONFIG?.modelUrl ||
+          `${GESTURE_CDN_BASE}/hand_landmarker.task`
+        : "./vendor/hand_landmarker.task";
     const preferredDelegate =
       width < 760 || matchMedia("(pointer: coarse)").matches ? "CPU" : "GPU";
     const { HandLandmarker, FilesetResolver } = await import(visionModulePath);
+    const modelDownload = fetch(modelPath, { cache: "force-cache" }).then(
+      (response) => {
+        if (!response.ok) {
+          throw new Error(`Gesture model download failed: ${response.status}`);
+        }
+        return response.arrayBuffer();
+      },
+    );
     const vision = await FilesetResolver.forVisionTasks(wasmPath);
+    const modelBuffer = new Uint8Array(await modelDownload);
     const options = {
-      baseOptions: { modelAssetPath: modelPath, delegate: preferredDelegate },
+      baseOptions: {
+        modelAssetBuffer: modelBuffer,
+        delegate: preferredDelegate,
+      },
       runningMode: "VIDEO",
       numHands: 1,
       minHandDetectionConfidence: 0.45,
@@ -2400,7 +2421,20 @@ function preloadGestureDetector() {
       console.info("Gesture model preload will retry on demand:", error);
     });
   };
-  setTimeout(start, 250);
+  setTimeout(start, 30);
+}
+
+function registerGestureCache() {
+  if (
+    !USE_LOCAL_GESTURE_ASSETS ||
+    !("serviceWorker" in navigator) ||
+    !window.isSecureContext
+  ) {
+    return;
+  }
+  navigator.serviceWorker
+    .register("./gesture-cache-worker.js")
+    .catch((error) => console.info("Gesture cache unavailable:", error));
 }
 
 cameraButton.onclick = async () => {
@@ -2674,6 +2708,7 @@ window.hanabi = {
   },
 };
 requestAnimationFrame(render);
+registerGestureCache();
 preloadGestureDetector();
 
 </script>
