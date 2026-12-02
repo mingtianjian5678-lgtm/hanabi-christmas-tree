@@ -2358,11 +2358,13 @@ async function fetchGzipBuffer(path) {
 }
 
 async function fetchCompressedGestureAsset(name) {
-  const roots = [
+  const localRoot = "./vendor/compressed";
+  const remoteRoot =
     "https://ghfast.top/https://raw.githubusercontent.com/" +
-      "mingtianjian5678-lgtm/hanabi-christmas-tree/main/vendor/compressed",
-    "./vendor/compressed",
-  ];
+    "mingtianjian5678-lgtm/hanabi-christmas-tree/main/vendor/compressed";
+  const roots = ["localhost", "127.0.0.1", "::1"].includes(location.hostname)
+    ? [localRoot, remoteRoot]
+    : [remoteRoot, localRoot];
   let lastError;
   for (const root of roots) {
     try {
