@@ -887,9 +887,34 @@ let lastHandSeenAt = 0;
 const handCursor = { active: false, x: 0, y: 0 };
 let toastTimer;
 let snapshotBusy = false;
+const INTRO_DURATION = 4.8;
+let introStartedAt = 0;
+let introRaw = reduceMotion ? 1 : 0;
+let introCompleted = reduceMotion;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const lerp = (start, end, progress) => start + (end - start) * progress;
+const smoothstep = (value) => {
+  const amount = clamp(value, 0, 1);
+  return amount * amount * (3 - 2 * amount);
+};
+
+function particleIntroReveal(point, progress) {
+  const height = clamp((point.y + 1.85) / 3.8, 0, 1);
+  const delay = 0.04 + height * 0.2 + point.introDelay;
+  return smoothstep((progress - delay) / Math.max(0.18, 1 - delay));
+}
+
+function replayOpening() {
+  closePhoto();
+  setSpread(0, false);
+  introStartedAt = performance.now() + 140;
+  introRaw = reduceMotion ? 1 : 0;
+  introCompleted = reduceMotion;
+  document.body.dataset.intro = reduceMotion ? "complete" : "playing";
+  $("#state-label").textContent = "星光正在汇聚成树";
+}
+
 function resize() {
   width = innerWidth;
   height = innerHeight;
@@ -1327,6 +1352,9 @@ const points = Array.from({ length: width < 600 ? 1900 : 2850 }, (_, index) => {
     size: 0.6 + rand() * 1.8,
     color: Math.floor(rand() * 5),
     phase: rand() * Math.PI * 2,
+    introDelay: rand() * 0.16,
+    introSpin: (rand() - 0.5) * 1.8,
+    introDrift: 0.75 + rand() * 0.8,
   };
 });
 
@@ -1349,6 +1377,9 @@ for (let index = 0; index < garlandCount; index++) {
     size: 1.28,
     color: 1,
     phase: rand() * Math.PI * 2,
+    introDelay: rand() * 0.14,
+    introSpin: (rand() - 0.5) * 1.4,
+    introDrift: 0.8 + rand() * 0.7,
     garland: true,
   };
   points.push(point);
@@ -1769,6 +1800,21 @@ function render(now) {
   const delta = Math.min((now - lastTime) / 1000 || 0.016, 0.05);
   lastTime = now;
   elapsed += delta;
+  if (!introStartedAt) introStartedAt = now + 120;
+  introRaw = reduceMotion
+    ? 1
+    : clamp((now - introStartedAt) / (INTRO_DURATION * 1000), 0, 1);
+  const introVisual = smoothstep(introRaw);
+  const photoReveal = smoothstep((introRaw - 0.58) / 0.36);
+  const garlandReveal = smoothstep((introRaw - 0.32) / 0.55);
+  const starReveal = smoothstep((introRaw - 0.7) / 0.3);
+  document.body.dataset.intro = introRaw < 1 ? "playing" : "complete";
+  if (!introCompleted && introRaw >= 1) {
+    introCompleted = true;
+    $("#state-label").textContent =
+      targetSpread > 0.5 ? "每一颗星，都是一个心愿" : "圣诞树已点亮";
+    if (!reduceMotion) toast("花火已点亮", 2400);
+  }
 
   if (demo && focusedPhoto < 0) {
     const next = Math.floor(elapsed / 6) % 2;
@@ -1803,8 +1849,8 @@ function render(now) {
     height * 0.57,
     Math.min(width * 0.65, height * 0.65),
   );
-  glow.addColorStop(0, rgba(theme.base, 0.14));
-  glow.addColorStop(0.55, rgba(theme.base, 0.035));
+  glow.addColorStop(0, rgba(theme.base, 0.025 + introVisual * 0.115));
+  glow.addColorStop(0.55, rgba(theme.base, 0.005 + introVisual * 0.03));
   glow.addColorStop(1, "rgba(7,9,14,0)");
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, width, height);
@@ -1833,7 +1879,7 @@ function render(now) {
     height * 0.81,
     Math.min(width * 0.27, 200),
   );
-  floor.addColorStop(0, rgba(theme.base, 0.14));
+  floor.addColorStop(0, rgba(theme.base, 0.02 + introVisual * 0.12));
   floor.addColorStop(1, rgba(theme.base, 0));
   ctx.save();
   ctx.translate(0, height * 0.81 * 0.8);
@@ -1843,27 +1889,48 @@ function render(now) {
   ctx.restore();
 
   const renderedPoints = points.map((point) => {
+    const reveal = particleIntroReveal(point, introRaw);
+    const introMotion = 1 - reveal;
+    const introAngle = introMotion * point.introSpin;
+    const startX =
+      (point.sx * Math.cos(introAngle) - point.sz * Math.sin(introAngle)) *
+      (1.05 + introMotion * point.introDrift * 0.55);
+    const startY =
+      point.sy * (1.08 + introMotion * point.introDrift * 0.35) +
+      Math.sin(point.phase + introRaw * 7.2) * introMotion * 0.18;
+    const startZ =
+      (point.sx * Math.sin(introAngle) + point.sz * Math.cos(introAngle)) *
+      (1.05 + introMotion * point.introDrift * 0.55);
     const swirl = Math.sin(elapsed * 0.55 + point.phase) * 0.04 * spread;
+    const normalX = point.x * (1 - spread) + point.sx * spread + swirl;
+    const normalY = point.y * (1 - spread) + point.sy * spread;
+    const normalZ = point.z * (1 - spread) + point.sz * spread;
     return {
       point,
+      reveal,
       view: project(
-        point.x * (1 - spread) + point.sx * spread + swirl,
-        point.y * (1 - spread) + point.sy * spread,
-        point.z * (1 - spread) + point.sz * spread,
+        lerp(startX, normalX, reveal),
+        lerp(startY, normalY, reveal),
+        lerp(startZ, normalZ, reveal),
       ),
     };
   });
 
   renderedPoints.sort((a, b) => a.view.z - b.view.z);
   ctx.globalCompositeOperation = "lighter";
-  for (const { point, view } of renderedPoints) {
+  for (const { point, view, reveal } of renderedPoints) {
     const twinkle = reduceMotion ? 0.8 : 0.65 + 0.35 * Math.sin(elapsed * 1.8 + point.phase);
     const focusFade = 1 - focusAmount * 0.16;
-    ctx.globalAlpha = (0.48 + view.z * 0.07) * twinkle * focusFade;
+    ctx.globalAlpha =
+      (0.08 + reveal * 0.92) *
+      (0.48 + view.z * 0.07) *
+      twinkle *
+      focusFade;
     const size =
       point.size *
       (view.scale / 90) *
-      (point.garland ? 5.3 : 3.2);
+      (point.garland ? 5.3 : 3.2) *
+      (0.5 + reveal * 0.5);
     ctx.drawImage(sprites[point.color % sprites.length], view.x - size, view.y - size, size * 2, size * 2);
   }
 
@@ -1878,7 +1945,10 @@ function render(now) {
     });
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = (1 - spread / 0.7) * (0.35 - focusAmount * 0.11);
+    ctx.globalAlpha =
+      (1 - spread / 0.7) *
+      (0.35 - focusAmount * 0.11) *
+      garlandReveal;
     ctx.strokeStyle = theme.pale;
     ctx.shadowColor = theme.base;
     ctx.shadowBlur = 18;
@@ -1901,6 +1971,7 @@ function render(now) {
       return {
         photo,
         index,
+        introAlpha: photoReveal,
         view: project(
           Math.cos(photo.phase) * radius,
           photo.y * (1 + spread * 0.35),
@@ -1910,12 +1981,15 @@ function render(now) {
     })
     .sort((a, b) => a.view.z - b.view.z);
 
-  const renderPhotoCard = ({ photo, index, view }) => {
+  const renderPhotoCard = ({ photo, index, view, introAlpha }) => {
     if (!photo.image.complete) return;
     if (index === focusedPhoto) return;
     const hovered = index === handHoveredPhoto && handCursor.active;
     const size = (0.15 + spread * 0.35) * view.scale * (hovered ? 1.12 : 1);
-    const alpha = (0.55 + spread * 0.45) * (1 - focusAmount * 0.76);
+    const alpha =
+      (0.55 + spread * 0.45) *
+      (1 - focusAmount * 0.76) *
+      introAlpha;
     drawPhoto(photo.image, view.x, view.y, size, photo.tilt + Math.sin(photo.phase) * 0.1, alpha);
     if (focusedPhoto < 0) {
       photoHitboxes.push({
@@ -1934,9 +2008,19 @@ function render(now) {
   cards.filter((card) => card.view.z > 0).forEach(renderPhotoCard);
 
   const top = project(0, 2.04 + spread * 0.15, 0);
-  drawStar(top.x, top.y, Math.max(9, top.scale * 0.14), 1 - spread * 0.5);
-  if (!reduceMotion) {
-    drawStar(top.x, top.y, Math.max(11, top.scale * 0.2), 0.08 + 0.07 * Math.sin(elapsed * 2));
+  drawStar(
+    top.x,
+    top.y,
+    Math.max(9, top.scale * 0.14) * (0.25 + starReveal * 0.75),
+    (1 - spread * 0.5) * starReveal,
+  );
+  if (!reduceMotion && starReveal > 0) {
+    drawStar(
+      top.x,
+      top.y,
+      Math.max(11, top.scale * 0.2) * (0.3 + starReveal * 0.7),
+      (0.08 + 0.07 * Math.sin(elapsed * 2)) * starReveal,
+    );
   }
   if (handCursor.active && focusedPhoto < 0) {
     const selected = photoHitboxes.find((hitbox) => hitbox.index === handHoveredPhoto);
@@ -2146,6 +2230,11 @@ addEventListener("keydown", (event) => {
   if (event.code === "Space" && focusedPhoto < 0) {
     event.preventDefault();
     setSpread(targetSpread > 0.5 ? 0 : 1);
+  }
+  if (event.code === "KeyR") {
+    event.preventDefault();
+    replayOpening();
+    toast("开场动画已重播", 2200);
   }
 });
 
@@ -2861,7 +2950,13 @@ window.hanabi = {
     message: particleText,
     photos: serializePhotos(),
   }),
+  getIntroState: () => ({
+    progress: introRaw,
+    completed: introCompleted,
+    duration: INTRO_DURATION,
+  }),
   openPhoto,
+  replayOpening,
   saveDeveloperDraft,
   setSpread,
   simulateHandMotion: (x, gesture = "move") => {
