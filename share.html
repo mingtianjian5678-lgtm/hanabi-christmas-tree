@@ -72,6 +72,7 @@
       const currentUrl = new URL(location.href);
       const params = currentUrl.searchParams;
       const snapshotId = params.get("id");
+      const embeddedPayload = new URLSearchParams(location.hash.slice(1)).get("d");
       const ua = navigator.userAgent || "";
       const isWeChat = /MicroMessenger/i.test(ua);
       const isAndroid = /Android/i.test(ua);
@@ -83,6 +84,46 @@
       defaultUrl.search = currentUrl.search;
       defaultUrl.searchParams.delete("id");
       defaultUrl.searchParams.delete("open");
+
+      if (embeddedPayload) {
+        try {
+          status.textContent = "正在载入你的专属欣赏版…";
+          const [encoding, payload] = embeddedPayload.split(".", 2);
+          if (!payload || !["gz", "raw"].includes(encoding)) {
+            throw new Error("Invalid embedded share payload");
+          }
+          const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+          const padded = normalized.padEnd(
+            normalized.length + ((4 - (normalized.length % 4)) % 4),
+            "=",
+          );
+          const binary = atob(padded);
+          let bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+          if (encoding === "gz") {
+            const decompressed = new Blob([bytes])
+              .stream()
+              .pipeThrough(new DecompressionStream("gzip"));
+            bytes = new Uint8Array(await new Response(decompressed).arrayBuffer());
+          }
+          const draft = JSON.parse(new TextDecoder().decode(bytes));
+          if (!draft || !Array.isArray(draft.photos) || draft.photos.length > 12) {
+            throw new Error("Invalid draft");
+          }
+          localStorage.setItem("hanabi-viewer-draft-v1", JSON.stringify(draft));
+          localStorage.setItem(
+            "hanabi-viewer-snapshot-id",
+            `embedded-${Date.now().toString(36)}`,
+          );
+          location.replace(
+            "./developer.html?mode=appreciation&v=embedded-share-20261212",
+          );
+          return;
+        } catch (error) {
+          console.error("Embedded share decoding failed:", error);
+          status.textContent = "这个专属欣赏链接无法读取，请让发送者重新生成。";
+          return;
+        }
+      }
 
       if (snapshotId && !params.has("open") && isWeChat) {
         document.body.classList.add("wechat");

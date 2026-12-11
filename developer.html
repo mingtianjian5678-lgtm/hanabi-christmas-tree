@@ -720,7 +720,7 @@ small span {
     </footer>
 
     <div id="toast" role="status" aria-live="polite"></div>
-<script>window.HANABI_CONFIG = { standalone: true, freshStart: true, localGestureAssets: true, shareUrl: "https://mingtianjian5678-lgtm.github.io/hanabi-christmas-tree/share.html", saveApi: "https://cash-parties-preserve-feb.trycloudflare.com/api/draft" };</script>
+    <script>window.HANABI_CONFIG = { standalone: true, freshStart: true, localGestureAssets: true, shareUrl: "https://mingtianjian5678-lgtm.github.io/hanabi-christmas-tree/share.html" };</script>
 <script type="module" data-hanabi-app>
 const $ = (selector) => document.querySelector(selector);
 const MODE =
@@ -1016,7 +1016,10 @@ function currentDeveloperDraft() {
   };
 }
 
-async function optimizeDraftForShare(draft) {
+async function optimizeDraftForShare(
+  draft,
+  { maxDimension = 720, quality = 0.68 } = {},
+) {
   if (!Array.isArray(draft.photos) || !draft.photos.length) return draft;
   const optimizedPhotos = [];
   for (let index = 0; index < draft.photos.length; index++) {
@@ -1026,19 +1029,50 @@ async function optimizeDraftForShare(draft) {
       optimizedPhotos.push(item);
       continue;
     }
-    const scale = Math.min(1, 720 / Math.max(image.naturalWidth, image.naturalHeight));
+    const scale = Math.min(
+      1,
+      maxDimension / Math.max(image.naturalWidth, image.naturalHeight),
+    );
     const output = document.createElement("canvas");
     output.width = Math.max(1, Math.round(image.naturalWidth * scale));
     output.height = Math.max(1, Math.round(image.naturalHeight * scale));
     output.getContext("2d").drawImage(image, 0, 0, output.width, output.height);
-    let src = output.toDataURL("image/webp", 0.68);
+    let src = output.toDataURL("image/webp", quality);
     if (!src.startsWith("data:image/webp")) {
-      src = output.toDataURL("image/jpeg", 0.74);
+      src = output.toDataURL("image/jpeg", Math.min(0.84, quality + 0.06));
     }
     optimizedPhotos.push({ ...item, src });
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return { ...draft, photos: optimizedPhotos };
+}
+
+function bytesToBase64Url(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(
+      ...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)),
+    );
+  }
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+async function encodeEmbeddedDraft(draft) {
+  const source = new TextEncoder().encode(JSON.stringify(draft));
+  if ("CompressionStream" in window) {
+    try {
+      const compressed = new Blob([source])
+        .stream()
+        .pipeThrough(new CompressionStream("gzip"));
+      const bytes = new Uint8Array(await new Response(compressed).arrayBuffer());
+      return `gz.${bytesToBase64Url(bytes)}`;
+    } catch {}
+  }
+  return `raw.${bytesToBase64Url(source)}`;
 }
 
 function saveDeveloperDraft() {
@@ -1133,18 +1167,18 @@ async function exportAppreciation() {
   queryShareLink.searchParams.set("color", theme.base);
   queryShareLink.searchParams.set("message", particleText);
   queryShareLink.searchParams.set("v", saveId);
-  const shareUrl = (saveApi ? snapshotShareLink : queryShareLink).href;
+  let shareUrl = (saveApi ? snapshotShareLink : queryShareLink).href;
 
-  const copyShareLink = async () => {
+  const copyShareLink = async (value = shareUrl) => {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
+        await navigator.clipboard.writeText(value);
         return true;
       }
     } catch {}
     try {
       const field = document.createElement("textarea");
-      field.value = shareUrl;
+      field.value = value;
       field.setAttribute("readonly", "");
       field.style.position = "fixed";
       field.style.opacity = "0";
@@ -1158,8 +1192,8 @@ async function exportAppreciation() {
     }
   };
 
-  const copied = await copyShareLink();
   if (saveApi) {
+    const copied = await copyShareLink();
     snapshotBusy = true;
     toast(
       copied
@@ -1197,16 +1231,62 @@ async function exportAppreciation() {
   }
 
   if (configuredShareUrl) {
-    toast(
-      copied
-        ? "永久欣赏链接已复制到剪贴板"
-        : `永久欣赏链接：${shareUrl}`,
-      copied ? 5000 : 12000,
-    );
+    snapshotBusy = true;
+    toast("正在压缩照片并生成专属网页链接…", 8000);
+    try {
+      const presets = [
+        { maxDimension: 720, quality: 0.68 },
+        { maxDimension: 560, quality: 0.58 },
+        { maxDimension: 440, quality: 0.52 },
+      ];
+      let optimizedDraft = await optimizeDraftForShare(draft, presets[0]);
+      let encoded = await encodeEmbeddedDraft(optimizedDraft);
+      for (const preset of presets.slice(1)) {
+        if (encoded.length <= 1_600_000) break;
+        optimizedDraft = await optimizeDraftForShare(draft, preset);
+        encoded = await encodeEmbeddedDraft(optimizedDraft);
+      }
+      if (encoded.length > 1_600_000) {
+        const html = await createAppreciationHTML();
+        const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        const now = new Date();
+        const date = [
+          now.getFullYear(),
+          String(now.getMonth() + 1).padStart(2, "0"),
+          String(now.getDate()).padStart(2, "0"),
+        ].join("");
+        link.href = url;
+        link.download = `花火_欣赏版_${date}.html`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast("照片较多，已导出可直接发送的欣赏版网页文件", 9000);
+        return;
+      }
+      const embeddedShareLink = new URL(configuredShareUrl);
+      embeddedShareLink.hash = `d=${encoded}`;
+      shareUrl = embeddedShareLink.href;
+      const copied = await copyShareLink(shareUrl);
+      toast(
+        copied
+          ? "专属欣赏网页链接已复制到剪贴板"
+          : `专属欣赏网页链接：${shareUrl}`,
+        copied ? 5500 : 12000,
+      );
+    } catch (error) {
+      console.error("Embedded share link failed:", error);
+      toast("专属链接生成失败，请刷新页面后重试", 9000);
+    } finally {
+      snapshotBusy = false;
+    }
     return;
   }
 
   try {
+    const copied = await copyShareLink();
     const html = await createAppreciationHTML();
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
