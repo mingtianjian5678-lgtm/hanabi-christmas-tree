@@ -2349,9 +2349,22 @@ function updateHandSelection() {
 }
 
 async function fetchGzipBuffer(path) {
-  const response = await fetch(path, { cache: "force-cache" });
+  let cachedResponse = null;
+  try {
+    const cache = await caches.open("hanabi-gesture-page-assets-v1");
+    cachedResponse = await cache.match(path, { ignoreSearch: true });
+  } catch {}
+  const response = cachedResponse || await fetch(path, { cache: "force-cache" });
   if (!response.ok || !response.body) {
     throw new Error(`Gesture asset download failed: ${response.status}`);
+  }
+  if (!cachedResponse) {
+    try {
+      const cache = await caches.open("hanabi-gesture-page-assets-v1");
+      await cache.put(path, response.clone());
+    } catch (cacheError) {
+      console.info("Gesture asset cache write unavailable:", cacheError);
+    }
   }
   const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
