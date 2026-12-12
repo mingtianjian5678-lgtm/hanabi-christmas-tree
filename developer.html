@@ -177,6 +177,22 @@ body[data-mode="appreciation"] #preview-mode {
   background: var(--theme-soft);
 }
 
+.music-toggle {
+  color: var(--theme-pale);
+  border-color: var(--theme-soft);
+  box-shadow: 0 0 18px rgba(246, 216, 142, 0.1);
+}
+
+.music-toggle.music-playing {
+  color: var(--theme-bright);
+  box-shadow: 0 0 22px var(--theme-soft);
+}
+
+.music-toggle.music-off {
+  color: rgba(201, 189, 162, 0.5);
+  box-shadow: none;
+}
+
 .title {
   position: fixed;
   z-index: 2;
@@ -660,6 +676,13 @@ small span {
         <span id="mode-badge" class="mode-badge">开发者模式</span>
         <button id="preview-mode" class="mode-action">欣赏预览</button>
         <button id="return-developer" class="mode-action" hidden>返回编辑</button>
+        <button
+          id="music-toggle"
+          class="icon-button music-toggle"
+          aria-label="切换背景音乐"
+          aria-pressed="true"
+          title="背景音乐：We Wish You a Merry Christmas"
+        >♪</button>
         <button id="fullscreen" class="icon-button" aria-label="切换全屏" title="全屏">⛶</button>
       </div>
     </header>
@@ -1765,6 +1788,203 @@ function setSpread(value, manual = true) {
   }
 }
 
+const MUSIC_STORAGE_KEY = "hanabi-music-enabled";
+const MUSIC_BEAT_SECONDS = 0.46;
+const WE_WISH_YOU_MELODY = [
+  ["G4", 1], ["C5", 1], ["C5", 1], ["D5", 1], ["C5", 1], ["B4", 1], ["A4", 2],
+  ["G4", 1], ["G4", 1], ["A4", 1], ["G4", 1], ["F4", 1], ["E4", 2],
+  ["G4", 1], ["C5", 1], ["C5", 1], ["D5", 1], ["C5", 1], ["B4", 1], ["A4", 2],
+  ["G4", 1], ["G4", 1], ["A4", 1], ["G4", 1], ["F4", 1], ["E4", 2],
+  ["G4", 1], ["C5", 1], ["C5", 1], ["D5", 1], ["C5", 1], ["B4", 1], ["A4", 2],
+  ["G4", 1], ["G4", 1], ["A4", 1], ["G4", 1], ["F4", 1], ["E4", 2],
+  ["E4", 1], ["G4", 1], ["F4", 1], ["E4", 1], ["D4", 1], ["C4", 2],
+  ["G4", 1], ["C5", 1], ["C5", 1], ["D5", 1], ["C5", 1], ["B4", 1], ["A4", 2],
+  ["G4", 1], ["G4", 1], ["A4", 1], ["G4", 1], ["F4", 1], ["E4", 3],
+  [null, 2],
+];
+
+const NOTE_OFFSETS = { C: 0, "C#": 1, D: 2, "D#": 3, E: 4, F: 5, "F#": 6, G: 7, "G#": 8, A: 9, "A#": 10, B: 11 };
+const noteFrequency = (name) => {
+  const match = /^([A-G]#?)(-?\d)$/.exec(name);
+  if (!match) return 440;
+  const midi = NOTE_OFFSETS[match[1]] + (Number(match[2]) + 1) * 12;
+  return 440 * 2 ** ((midi - 69) / 12);
+};
+
+let musicEnabled = true;
+try {
+  musicEnabled = localStorage.getItem(MUSIC_STORAGE_KEY) !== "off";
+} catch {}
+
+const musicBox = {
+  context: null,
+  master: null,
+  reverb: null,
+  timer: null,
+  nextNoteTime: 0,
+  noteIndex: 0,
+  started: false,
+
+  impulse(duration = 1.6, decay = 2.4) {
+    const rate = this.context.sampleRate;
+    const length = Math.max(1, Math.floor(rate * duration));
+    const buffer = this.context.createBuffer(2, length, rate);
+    for (let channel = 0; channel < 2; channel++) {
+      const data = buffer.getChannelData(channel);
+      for (let index = 0; index < length; index++) {
+        data[index] = (Math.random() * 2 - 1) * (1 - index / length) ** decay;
+      }
+    }
+    return buffer;
+  },
+
+  async start() {
+    if (!musicEnabled || this.started) return;
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    this.context ||= new AudioContextClass();
+    if (this.context.state === "suspended") await this.context.resume();
+    if (!this.master) {
+      this.master = this.context.createGain();
+      this.master.gain.value = 0.18;
+      const dry = this.context.createGain();
+      dry.gain.value = 0.82;
+      this.master.connect(dry);
+      dry.connect(this.context.destination);
+
+      this.reverb = this.context.createConvolver();
+      this.reverb.buffer = this.impulse(1.7, 2.6);
+      const wet = this.context.createGain();
+      wet.gain.value = 0.22;
+      this.master.connect(this.reverb);
+      this.reverb.connect(wet);
+      wet.connect(this.context.destination);
+    }
+    this.started = true;
+    this.noteIndex = 0;
+    this.nextNoteTime = this.context.currentTime + 0.08;
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.schedule(), 65);
+    this.schedule();
+    updateMusicButton();
+  },
+
+  bell(frequency, when, duration, accent = 1) {
+    const gain = this.context.createGain();
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.linearRampToValueAtTime(0.085 * accent, when + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
+    gain.connect(this.master);
+
+    const layers = [
+      ["sine", 1, 1],
+      ["sine", 2.004, 0.24],
+      ["triangle", 3.008, 0.075],
+    ];
+    for (const [type, ratio, level] of layers) {
+      const oscillator = this.context.createOscillator();
+      const layerGain = this.context.createGain();
+      oscillator.type = type;
+      oscillator.frequency.value = frequency * ratio;
+      layerGain.gain.value = level;
+      oscillator.connect(layerGain);
+      layerGain.connect(gain);
+      oscillator.start(when);
+      oscillator.stop(when + duration + 0.05);
+    }
+  },
+
+  schedule() {
+    if (!this.context || !musicEnabled) return;
+    const horizon = this.context.currentTime + 0.42;
+    while (this.nextNoteTime < horizon) {
+      const [note, beats] = WE_WISH_YOU_MELODY[this.noteIndex % WE_WISH_YOU_MELODY.length];
+      const duration = Math.max(0.22, beats * MUSIC_BEAT_SECONDS * 1.8);
+      if (note) {
+        const accent = this.noteIndex % 7 === 0 ? 1.18 : 0.82 + (this.noteIndex % 3) * 0.08;
+        this.bell(noteFrequency(note), this.nextNoteTime, duration, accent);
+        if (this.noteIndex % 14 === 0) {
+          this.bell(noteFrequency("C3"), this.nextNoteTime, duration * 2.2, 0.3);
+        }
+      }
+      this.nextNoteTime += beats * MUSIC_BEAT_SECONDS;
+      this.noteIndex++;
+    }
+  },
+
+  setEnabled(enabled) {
+    musicEnabled = enabled;
+    try {
+      localStorage.setItem(MUSIC_STORAGE_KEY, enabled ? "on" : "off");
+    } catch {}
+    if (!enabled) {
+      clearInterval(this.timer);
+      this.timer = null;
+      if (this.master && this.context) {
+        this.master.gain.cancelScheduledValues(this.context.currentTime);
+        this.master.gain.setTargetAtTime(0, this.context.currentTime, 0.045);
+      }
+    } else if (this.started && this.context) {
+      this.master.gain.cancelScheduledValues(this.context.currentTime);
+      this.master.gain.setTargetAtTime(0.18, this.context.currentTime, 0.08);
+      this.nextNoteTime = this.context.currentTime + 0.08;
+      clearInterval(this.timer);
+      this.timer = setInterval(() => this.schedule(), 65);
+      this.schedule();
+    }
+    updateMusicButton();
+  },
+};
+
+function updateMusicButton() {
+  const button = $("#music-toggle");
+  const playing = musicEnabled && musicBox.started;
+  button.setAttribute("aria-pressed", String(musicEnabled));
+  button.classList.toggle("music-playing", playing);
+  button.classList.toggle("music-off", !musicEnabled);
+  button.title = musicEnabled
+    ? "背景音乐：We Wish You a Merry Christmas（点击关闭）"
+    : "背景音乐已关闭（点击开启）";
+  button.setAttribute(
+    "aria-label",
+    musicEnabled ? "关闭背景音乐，We Wish You a Merry Christmas" : "开启背景音乐，We Wish You a Merry Christmas",
+  );
+}
+
+function startMusicAfterGesture() {
+  if (!musicEnabled || musicBox.started) return;
+  musicBox.start().catch((error) => console.info("Background music unavailable:", error));
+}
+
+$("#music-toggle").onclick = (event) => {
+  event.stopPropagation();
+  if (!musicBox.started) {
+    if (!musicEnabled) {
+      musicEnabled = true;
+      try {
+        localStorage.setItem(MUSIC_STORAGE_KEY, "on");
+      } catch {}
+    }
+    startMusicAfterGesture();
+    return;
+  }
+  musicBox.setEnabled(!musicEnabled);
+};
+updateMusicButton();
+addEventListener(
+  "pointerdown",
+  (event) => {
+    if (event.target.closest?.("#music-toggle")) return;
+    startMusicAfterGesture();
+  },
+  { capture: true },
+);
+addEventListener(
+  "keydown",
+  () => startMusicAfterGesture(),
+  { capture: true },
+);
+
 function render(now) {
   const delta = Math.min((now - lastTime) / 1000 || 0.016, 0.05);
   lastTime = now;
@@ -2860,6 +3080,12 @@ window.hanabi = {
     color: theme.base,
     message: particleText,
     photos: serializePhotos(),
+  }),
+  getMusicState: () => ({
+    enabled: musicEnabled,
+    started: musicBox.started,
+    contextState: musicBox.context?.state || "uninitialized",
+    noteIndex: musicBox.noteIndex,
   }),
   openPhoto,
   saveDeveloperDraft,
