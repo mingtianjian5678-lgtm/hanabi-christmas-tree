@@ -1798,7 +1798,7 @@ try {
 
 const backgroundMusic = new Audio(MUSIC_TRACK_URL);
 backgroundMusic.loop = true;
-backgroundMusic.preload = "metadata";
+backgroundMusic.preload = "none";
 backgroundMusic.volume = 0.42;
 backgroundMusic.playsInline = true;
 let musicStarted = false;
@@ -1843,6 +1843,21 @@ backgroundMusic.addEventListener("play", () => {
 });
 backgroundMusic.addEventListener("pause", updateMusicButton);
 backgroundMusic.addEventListener("loadedmetadata", updateMusicButton);
+
+function warmMusicBuffer() {
+  if (backgroundMusic.preload !== "none") return;
+  if (!musicEnabled || musicStarted || !backgroundMusic.paused) return;
+  backgroundMusic.preload = "auto";
+  backgroundMusic.load();
+}
+
+if ("requestIdleCallback" in window) {
+  requestIdleCallback(warmMusicBuffer, { timeout: 4000 });
+} else {
+  window.addEventListener("load", () => setTimeout(warmMusicBuffer, 1200), {
+    once: true,
+  });
+}
 
 $("#music-toggle").onclick = (event) => {
   event.stopPropagation();
